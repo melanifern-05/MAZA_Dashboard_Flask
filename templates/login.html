@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ingreso · MAZA Intelligence</title>
+<link rel="stylesheet" href="{{url_for('static',filename='css/style.css')}}">
+<style>
+body{margin:0;min-height:100vh;background:linear-gradient(120deg,#15161b 0%,#292329 52%,#a20b20 100%);font-family:Arial,sans-serif}
+.login-shell{min-height:100vh;max-width:1250px;margin:auto;display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:clamp(35px,7vw,110px);padding:48px 35px}
+.login-brand{color:white}.login-logo{width:160px;height:160px;padding:10px;background:#fff;border-radius:28px;object-fit:contain;border:4px solid #f0c4ca}.login-brand h1{font-size:clamp(34px,4vw,54px);line-height:1.08;margin:28px 0 15px}.login-brand h1 span{color:#ff8796}.login-brand p{font-size:19px;line-height:1.65;color:#f2e5e7;max-width:480px}.login-brand small{display:block;margin-top:30px;color:#ded0d3;font-size:12px;letter-spacing:.08em}
+.login-card{background:white;border-radius:24px;padding:clamp(25px,4vw,48px);box-shadow:0 24px 75px #0003;color:#1c1d23}.login-card h2{font-size:36px;margin:0 0 4px}.login-sub{color:#a20b20;font-weight:700;margin:0 0 28px}.login-card label{display:block;margin:18px 0 7px;font-weight:600}.login-card input:not([type=hidden]){width:100%;border:1px solid #d6d9df;border-radius:10px;padding:14px;font-size:16px;background:#fafafa}.login-card input:focus{outline:2px solid #c81025;outline-offset:2px}.login-card button{margin-top:24px;width:100%;border:0;border-radius:10px;padding:15px;color:white;background:#c81025;font-size:16px;font-weight:700;cursor:pointer}.login-card button:hover{background:#a20b20}.login-error{background:#fff0f2;border:1px solid #efc1c8;color:#9c1425;padding:12px;border-radius:8px}.login-foot{color:#646875;font-size:12px;margin-top:20px}
+@media(max-width:760px){.login-shell{grid-template-columns:1fr;gap:25px;padding:28px 20px}.login-logo{width:90px;height:90px}.login-brand h1{margin:15px 0}.login-brand p{font-size:15px}.login-brand small{margin-top:12px}}
+</style>
+</head><body>
+<main class="login-shell">
+<section class="login-brand"><img class="login-logo" src="{{url_for('static',filename='img/logo_maza.png')}}" alt="Logo de MAZA"><h1>MAZA <span>Intelligence</span></h1><p>Control inteligente del inventario y alertas de reposición de repuestos.</p><small>DISTRIBUIDORA MAZA · PROTOTIPO ACADÉMICO</small></section>
+<section class="login-card"><h2>Ingreso</h2><p class="login-sub">Personal de Distribuidora MAZA</p>
+{% if error %}<div class="login-error" role="alert">{{error}}</div>{% endif %}
+<form method="post" action="{{url_for('login')}}"><input type="hidden" name="_csrf" value="{{csrf_token}}"><label for="username">Usuario</label><input id="username" name="username" autocomplete="username" required autofocus maxlength="80"><label for="password">Contraseña</label><input id="password" type="password" name="password" autocomplete="current-password" required maxlength="256"><button type="submit">Ingresar</button></form><p class="login-foot">Acceso al panel de gestión comercial.</p></section>
+</main></body></html>
