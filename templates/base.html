@@ -19,6 +19,7 @@
 .maza-nav{padding-top:0;padding-bottom:0;gap:5px;overflow-x:auto;scrollbar-width:thin}.maza-nav a{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;padding:13px 14px;white-space:nowrap;color:#d4d5dc;font-size:13px;border-radius:9px 9px 0 0}.maza-nav a:hover{background:#34353d;color:#fff}.maza-nav a.selected{background:#c81025;color:white;font-weight:800}
 .maza-main{margin:0;width:100%}.maza-main .content{padding:24px 28px}.maza-main .page-intro{background:transparent;color:var(--ink);padding:0;border-radius:0;overflow:visible}.maza-main .page-intro p{color:var(--muted)}.maza-main .page-intro .eyebrow{color:var(--red-dark)}.maza-main .page-intro .btn-outline{border-color:var(--border)}.maza-main .page-intro .eyebrow span{background:var(--red)}.maza-main .page-intro h1{font-size:clamp(25px,3vw,34px)}
 @media(max-width:720px){.maza-header-inner,.maza-nav{padding-left:12px;padding-right:12px}.maza-nav a{flex:none;padding:11px 12px}.maza-demo{display:none}.maza-brand strong{font-size:16px}.maza-brand strong span{display:block;font-size:9px}.maza-brand small{display:none}.maza-main .content{padding:18px 14px}.maza-report{padding:8px}.maza-header{position:relative}}
+.maza-logout{display:flex;align-items:center;gap:7px;color:white;background:transparent;border:1px solid #666873;border-radius:8px;padding:9px 12px;font-size:12px;font-weight:700}.maza-logout:hover{background:#393a43}@media(max-width:420px){.maza-logout span{display:none}.maza-header-right{gap:6px}.maza-report{font-size:11px}}
 </style>
 </head>
 <body>
@@ -29,7 +30,7 @@
         <img src="{{ url_for('static', filename='img/logo_maza.png') }}" alt="Logo MAZA">
         <div><strong>MAZA <span>INTELLIGENCE</span></strong><small>Centro de gestión comercial</small></div>
       </a>
-      <div class="maza-header-right"><span class="maza-demo"><i data-lucide="flask-conical"></i> Datos simulados</span><a class="maza-report" href="{{ url_for('reportes') }}"><i data-lucide="download"></i> Reportes</a></div>
+      <div class="maza-header-right"><span class="maza-demo"><i data-lucide="flask-conical"></i> Datos simulados</span><a class="maza-report" href="{{ url_for('reportes') }}"><i data-lucide="download"></i> Reportes</a><form method="post" action="{{url_for('logout')}}" style="margin:0"><input type="hidden" name="_csrf" value="{{csrf_token}}"><button type="submit" class="maza-logout" aria-label="Cerrar sesión"><i data-lucide="log-out"></i><span>Salir</span></button></form></div>
     </div>
     <nav class="maza-nav" aria-label="Navegación principal">
       {% for endpoint, label, icon in [('analitica','Resumen','gauge'),('stock','Inventario','warehouse'),('modelo','Machine Learning','brain-circuit'),('eda','Análisis EDA','chart-column-increasing'),('exploracion','Calidad de datos','list-checks'),('reportes','Reportes','files')] %}
