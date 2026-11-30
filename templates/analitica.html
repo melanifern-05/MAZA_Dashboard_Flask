@@ -1,6 +1,22 @@
 {% extends 'base.html' %}
 {% block content %}
-<div class="page-intro"><div><div class="eyebrow"><span></span> ANÁLISIS COMERCIAL</div><h1>Analítica del inventario</h1><p>Indicadores de ventas, repuestos y alertas registradas en el historial de MAZA.</p></div><a class="btn btn-outline" href="{{ url_for('descarga_ventas', **request.args.to_dict()) }}"><i data-lucide="download"></i> Exportar ventas CSV</a></div>
+<div class="page-intro"><div><div class="eyebrow"><span></span> CONTROL DE INVENTARIO</div><h1>Resumen ejecutivo</h1><p>Monitorea las existencias y las alertas históricas para orientar las decisiones de reposición.</p></div><a class="btn btn-outline" href="{{ url_for('descarga_ventas', **request.args.to_dict()) }}"><i data-lucide="download"></i> Exportar ventas CSV</a></div>
+<section class="panel">
+<div class="panel-heading"><div><h2><i data-lucide="warehouse" class="soft-icon"></i> Estado del inventario actual</h2><p>Fuente: archivo de stock de la sesión. Indicadores independientes de los filtros históricos.</p></div><a class="btn btn-primary" href="{{url_for('stock')}}"><i data-lucide="boxes"></i> Gestionar inventario</a></div>
+{% if stock_summary %}
+<div class="info-note">{{ 'Inventario de ejemplo simulado' if stock_summary.simulado else 'Inventario cargado por el usuario (sin verificación externa)' }}</div>
+<div class="report-kpis" style="margin-top:16px">
+<div><span>Códigos por sucursal</span><strong>{{stock_summary.total}}</strong></div>
+<div><span>Agotados</span><strong>{{stock_summary.agotados}}</strong></div>
+<div><span>En o bajo el punto de reorden</span><strong>{{stock_summary.alertas}}</strong></div>
+<div><span>Por encima del punto de reorden</span><strong style="color:var(--green)">{{stock_summary.sin_alerta}}</strong></div>
+</div>
+<p class="form-help">Los agotados pueden estar incluidos en las alertas de reorden; no se deben sumar ambas cifras.</p>
+{% else %}
+<div class="info-note"><i data-lucide="info"></i> Aún no hay un inventario cargado. Sube el CSV de existencias para identificar productos agotados y necesidades de revisión. El historial de ventas no representa el stock actual.</div>
+{% endif %}
+</section>
+<div class="panel-heading"><div><h2>Comportamiento histórico simulado</h2><p>Ventas y alertas observadas en la base académica.</p></div><a class="btn btn-outline" href="{{url_for('modelo')}}"><i data-lucide="scan-line"></i> Clasificar registros</a></div>
 <form class="filterbar" method="get"><div class="filter-label"><i data-lucide="sliders-horizontal"></i><span>Filtros</span></div>
 {% for field,label in [('sucursal','Sucursal'),('producto','Producto'),('marca_vehiculo','Marca')] %}<label class="filter-field"><span>{{label}}</span><select name="{{field}}"><option value="">Todas</option>{% for val in opts[field] %}<option value="{{val}}" {{'selected' if request.args.get(field) == val else ''}}>{{val}}</option>{% endfor %}</select></label>{% endfor %}<button class="btn btn-primary btn-small" type="submit">Aplicar</button><a class="btn btn-text btn-small" href="{{url_for('analitica')}}">Limpiar</a></form>
 <div class="kpi-grid four">
@@ -10,7 +26,7 @@
 <div class="kpi accent"><div class="kpi-top"><span>Alertas registradas</span><span class="kpi-icon"><i data-lucide="alert-triangle"></i></span></div><div class="kpi-number">{{'{:,}'.format(kpis.alertas)}}</div><div class="kpi-help">{{'%.1f'|format(kpis.porcentaje)}}% de las ventas</div></div></div>
 <div class="section-grid cols-2"><section class="panel"><div class="panel-heading"><div><h2>Evolución de ventas</h2><p>Importe mensual en bolivianos</p></div><span class="mini-tag">Historico</span></div><div class="chart-space large"><canvas id="salesChart"></canvas></div></section><section class="panel"><div class="panel-heading"><div><h2>Alertas de reposición</h2><p>Cantidad de registros con alerta por mes</p></div><span class="mini-tag red">Clasificación observada</span></div><div class="chart-space large"><canvas id="alertChart"></canvas></div></section></div>
 <div class="section-grid cols-2"><section class="panel"><div class="panel-heading"><div><h2>Unidades por repuesto</h2><p>Tipos de productos con mayores ventas</p></div></div><div class="chart-space tall"><canvas id="productChart"></canvas></div></section><section class="panel"><div class="panel-heading"><div><h2>Unidades por sucursal</h2><p>Participación comercial de los puntos de venta</p></div></div><div class="chart-space tall"><canvas id="branchChart"></canvas></div></section></div>
-<section class="panel"><div class="panel-heading"><div><h2>Productos destacados</h2><p>Volumen y alertas de reposición por categoría</p></div><a class="text-link" href="{{url_for('eda')}}">Ver análisis EDA <i data-lucide="arrow-up-right"></i></a></div><div class="table-wrap"><table class="table"><thead><tr><th>Producto</th><th>Unidades vendidas</th><th>Alertas registradas</th><th>Estado</th></tr></thead><tbody>{% for row in top %}<tr><td><strong>{{row.producto}}</strong></td><td>{{'{:,}'.format(row.unidades)}}</td><td>{{'{:,}'.format(row.alertas)}}</td><td><span class="tag red-soft">Seguimiento histórico</span></td></tr>{% endfor %}</tbody></table></div></section>
+<section class="panel"><div class="panel-heading"><div><h2>Repuestos con mayor tasa histórica de alerta</h2><p>Ordenados por proporción de ventas con alerta; no representa el riesgo futuro ni el stock actual.</p></div><a class="text-link" href="{{url_for('eda')}}">Ver análisis EDA <i data-lucide="arrow-up-right"></i></a></div><div class="table-wrap"><table class="table"><thead><tr><th>Producto</th><th>Unidades vendidas</th><th>Alertas registradas</th><th>Ventas registradas</th><th>Tasa de alerta</th></tr></thead><tbody>{% for row in top %}<tr><td><strong>{{row.producto}}</strong></td><td>{{'{:,}'.format(row.unidades)}}</td><td>{{'{:,}'.format(row.alertas)}}</td><td>{{row.registros}}</td><td><strong>{{"%.1f"|format(row.tasa)}}%</strong><div class="metric-track" style="width:100px;margin-top:5px"><div class="metric-fill" style="width:{{row.tasa}}%"></div></div></td></tr>{% else %}<tr><td colspan="5">No hay registros para los filtros seleccionados.</td></tr>{% endfor %}</tbody></table></div></section>
 <div class="info-note"><i data-lucide="info"></i> Los indicadores proceden de una base académica simulada. Una alerta histórica no equivale a un pronóstico de demanda futura.</div>
 {% endblock %}
 {% block scripts %}<script>window.mazaCharts={{charts|tojson}}; window.mazaPage='analitica';</script>{% endblock %}
