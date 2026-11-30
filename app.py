@@ -1,0 +1,596 @@
+"""MAZA Intelligence - Flask dashboard for didactic simulated sales and stock.
+The ML pipeline is a CLASSIFIER of existing transaction reorder alerts; stock uploads
+are inspected using a deterministic reorder-point rule, not by the ML classifier.
+"""
+from __future__ import annotations
+
+import io
+import os
+import re
+import secrets
+import unicodedata
+import warnings
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from uuid import uuid4
+
+import joblib
+import numpy as np
+import pandas as pd
+from flask import (Flask, abort, flash, redirect, render_template, request,
+                   send_file, session, url_for)
+from sklearn.metrics import (accuracy_score, average_precision_score,
+                             confusion_matrix, f1_score, precision_score,
+                             recall_score, roc_auc_score)
+from sklearn.model_selection import train_test_split
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / 'data'
+INSTANCE = ROOT / 'instance'
+UPLOADS = INSTANCE / 'uploads'
+UPLOADS.mkdir(parents=True, exist_ok=True)
+MODEL_FILE = DATA / 'modelo_clasificacion_maza_bank.joblib'
+BASE_FILE = DATA / 'MAZA_base_corregida_v2.csv'
+PREDICT_THRESHOLD = .50
+MAX_ROWS = 30000
+MAX_SIZE = 12 * 1024 * 1024
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=os.environ.get('MAZA_SECRET_KEY') or secrets.token_hex(32),
+    MAX_CONTENT_LENGTH=MAX_SIZE,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+)
+
+# Hard-coded according to the original Bank-format notebook's explicit exclusions.
+EXCLUDE_COLS = {'id_venta', 'fecha', 'necesita_reposicion', 'stock_antes',
+                'stock_despues', 'punto_reorden', 'pedido_reposicion_generado',
+                'entradas_desde_ultima_venta', 'importe_venta_bs'}
+
+
+def csrf() -> str:
+    if 'csrf' not in session:
+        session['csrf'] = secrets.token_urlsafe(24)
+    return session['csrf']
+
+
+@app.context_processor
+def inject_globals():
+    return {'csrf_token': csrf(), 'current_year': datetime.now().year}
+
+
+def verify_post():
+    if not secrets.compare_digest(session.get('csrf', ''), request.form.get('_csrf', '')):
+        abort(400, 'Solicitud caducada. Actualiza la página e intenta de nuevo.')
+
+
+@lru_cache(maxsize=1)
+def load_sales():
+    df = pd.read_csv(BASE_FILE, encoding='utf-8-sig', low_memory=False)
+    if df.empty or 'necesita_reposicion' not in df:
+        raise RuntimeError('La base MAZA está incompleta.')
+    df['periodo'] = pd.to_datetime(df['fecha'], errors='coerce').dt.to_period('M').astype(str)
+    return df
+
+
+def normalize_key(s: str) -> str:
+    s = unicodedata.normalize('NFD', str(s).strip().lower())
+    s = ''.join(c for c in s if unicodedata.category(c) != 'Mn')
+    return re.sub(r'[^a-z0-9]+', '_', s).strip('_')
+
+
+@lru_cache(maxsize=1)
+def load_model():
+    # A scikit-learn 1.6.1 .joblib should preferably be loaded under 1.6.1.
+    # Workaround for known sklearn 1.8 private class change, no refitting.
+    import sklearn.compose._column_transformer as ct
+    if not hasattr(ct, '_RemainderColsList'):
+        class _RemainderColsList(list):
+            pass
+        ct._RemainderColsList = _RemainderColsList
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', category=UserWarning)
+        model = joblib.load(MODEL_FILE)
+    for _, transformer, _ in model.named_steps['preprocesador'].transformers_:
+        if hasattr(transformer, 'named_steps'):
+            for step in transformer.named_steps.values():
+                if step.__class__.__name__ == 'SimpleImputer' and not hasattr(step, '_fill_dtype'):
+                    step._fill_dtype = step._fit_dtype
+    return model
+
+
+def predict_df(df: pd.DataFrame):
+    model = load_model()
+    required = list(model.feature_names_in_)
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise ValueError('Faltan columnas para el modelo: ' + ', '.join(missing))
+    frame = df[required].copy()
+    num = ['anio', 'trimestre', 'mes', 'dia_semana', 'cantidad_vendida',
+           'precio_venta_bs', 'lead_time_dias', 'promocion']
+    for col in num:
+        frame[col] = pd.to_numeric(frame[col], errors='coerce')
+    prob = model.predict_proba(frame)[:, 1]
+    out = df.copy()
+    out['probabilidad_reposicion'] = np.round(prob, 5)
+    out['prediccion_tradicional'] = (prob >= PREDICT_THRESHOLD).astype(int)
+    out['prioridad_revision'] = np.select(
+        [prob >= .70, prob >= .46, prob >= .20],
+        ['Muy alta', 'Alta', 'Media'], default='Baja')
+    return out
+
+
+@lru_cache(maxsize=1)
+def model_metrics():
+    df = load_sales().iloc[:19700].copy()  # same historical rows as supplied Colab
+    model = load_model()
+    X = df[list(model.feature_names_in_)]
+    y = df.necesita_reposicion.astype(int)
+    _, X_test, _, y_test = train_test_split(
+        X, y, test_size=.20, random_state=42, stratify=y)
+    pred = model.predict_proba(X_test)[:, 1]
+    positive = (pred >= PREDICT_THRESHOLD).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_test, positive).ravel()
+    return dict(
+        accuracy=float(accuracy_score(y_test, positive)),
+        precision=float(precision_score(y_test, positive, zero_division=0)),
+        recall=float(recall_score(y_test, positive, zero_division=0)),
+        f1=float(f1_score(y_test, positive, zero_division=0)),
+        roc_auc=float(roc_auc_score(y_test, pred)),
+        average_precision=float(average_precision_score(y_test, pred)),
+        n=int(len(y_test)), tp=int(tp), tn=int(tn), fp=int(fp), fn=int(fn))
+
+
+@lru_cache(maxsize=1)
+def model_comparison():
+    return pd.read_csv(DATA / 'validacion_grid_bank.csv').sort_values('AP_CV', ascending=False)
+
+
+def options(df):
+    return {key: sorted([str(x) for x in df[key].dropna().unique()])
+            for key in ('sucursal', 'producto', 'marca_vehiculo') if key in df.columns}
+
+
+def subset_sales(df):
+    for k in ('sucursal', 'producto', 'marca_vehiculo'):
+        value = request.args.get(k, '').strip()
+        if value and value != 'Todos' and value in df[k].unique():
+            df = df[df[k] == value]
+    return df
+
+
+def chart_series(df, field: str, value_col='cantidad_vendida', agg='sum', limit=12):
+    group = df.groupby(field)[value_col].agg(agg).sort_values(ascending=False).head(limit)
+    return {'labels': group.index.astype(str).tolist(),
+            'values': [float(v) for v in group.values]}
+
+
+def safe_csv(df):
+    # Avoid spreadsheet formula injection when opening CSV downloads in Excel.
+    out = df.copy()
+    for col in out.select_dtypes(include=['object', 'string']).columns:
+        out[col] = out[col].map(lambda x: "'" + x if isinstance(x, str) and x.startswith(('=', '+', '-', '@')) else x)
+    b = io.BytesIO(out.to_csv(index=False).encode('utf-8-sig'))
+    b.seek(0)
+    return b
+
+
+def read_uploaded_csv(file_storage):
+    if not file_storage or not file_storage.filename:
+        raise ValueError('Selecciona un archivo CSV.')
+    if not file_storage.filename.lower().endswith('.csv'):
+        raise ValueError('El archivo debe tener extensión .csv.')
+    raw = file_storage.read(MAX_SIZE + 1)
+    if len(raw) > MAX_SIZE:
+        raise ValueError('El archivo excede los 12 MB permitidos.')
+    df = None
+    for encoding in ('utf-8-sig', 'latin-1'):
+        try:
+            df = pd.read_csv(io.BytesIO(raw), sep=None, engine='python', encoding=encoding,
+)
+            break
+        except (UnicodeDecodeError, pd.errors.ParserError):
+            continue
+    if df is None:
+        raise ValueError('El CSV no se pudo leer. Utiliza UTF-8 y encabezados en la primera fila.')
+    if df.empty:
+        raise ValueError('El archivo no contiene registros.')
+    if len(df) > MAX_ROWS:
+        raise ValueError(f'El máximo es {MAX_ROWS:,} registros por archivo.')
+    df.columns = [str(c).strip().lstrip('\ufeff') for c in df.columns]
+    return df
+
+
+def upload_path(kind):
+    token = session.get(f'{kind}_token', '')
+    if not re.fullmatch(r'[a-f0-9]{32}', token):
+        return None
+    path = UPLOADS / f'{kind}_{token}.csv'
+    return path if path.exists() else None
+
+
+def store_uploaded(kind, df):
+    old_path = upload_path(kind)
+    if old_path:
+        old_path.unlink(missing_ok=True)
+    token = uuid4().hex
+    path = UPLOADS / f'{kind}_{token}.csv'
+    df.to_csv(path, index=False, encoding='utf-8-sig')
+    session[f'{kind}_token'] = token
+
+
+def get_uploaded(kind):
+    p = upload_path(kind)
+    return pd.read_csv(p, encoding='utf-8-sig', low_memory=False) if p else None
+
+
+def clean_stock(df):
+    aliases = {
+        'codigo_producto_simulado': {'codigo_producto_simulado', 'codigo_producto', 'codigo_repuesto', 'codigo', 'sku'},
+        'sucursal': {'sucursal', 'sede', 'almacen'},
+        'stock_actual': {'stock_actual', 'stock', 'existencias', 'stock_disponible'},
+        'punto_reorden': {'punto_reorden', 'punto_de_reorden', 'punto_reposicion', 'stock_minimo', 'minimo'},
+        'producto': {'producto', 'descripcion', 'nombre_producto'},
+        'lead_time_dias': {'lead_time_dias', 'plazo_dias', 'tiempo_reposicion_dias'}
+    }
+    names = {normalize_key(c): c for c in df.columns}
+    rename = {}
+    for target, possibilities in aliases.items():
+        for name in possibilities:
+            if name in names:
+                rename[names[name]] = target
+                break
+    df = df.rename(columns=rename)
+    required = ['codigo_producto_simulado', 'sucursal', 'stock_actual', 'punto_reorden']
+    missing = [x for x in required if x not in df.columns]
+    if missing:
+        raise ValueError('El CSV debe incluir estas columnas: ' + ', '.join(required) + '. Faltan: ' + ', '.join(missing))
+    df = df.copy()
+    for col in ('codigo_producto_simulado', 'sucursal'):
+        if df[col].isna().any() or (df[col].astype(str).str.strip() == '').any():
+            raise ValueError(f'La columna {col} tiene valores vacíos.')
+        df[col] = df[col].astype(str).str.strip()
+    for col in ('stock_actual', 'punto_reorden'):
+        df[col] = pd.to_numeric(df[col], errors='coerce')
+        if df[col].isna().any() or (df[col] < 0).any():
+            raise ValueError(f'{col} debe contener números válidos mayores o iguales a cero.')
+        if not np.allclose(df[col], np.round(df[col])):
+            raise ValueError(f'{col} debe contener unidades enteras.')
+        df[col] = df[col].astype(int)
+    if df.duplicated(['codigo_producto_simulado', 'sucursal']).any():
+        raise ValueError('El CSV repite código de repuesto y sucursal. Agrega una fila por combinación.')
+    if 'lead_time_dias' in df.columns:
+        df['lead_time_dias'] = pd.to_numeric(df['lead_time_dias'], errors='coerce')
+    return df
+
+
+def enrich_stock(df):
+    sale = load_sales()
+    catalog = sale.groupby(['codigo_producto_simulado', 'sucursal'], as_index=False).agg(
+        nombre_catalogo=('producto', 'first'),
+        unidades_historicas=('cantidad_vendida', 'sum'),
+        ultima_venta_simulada=('fecha', 'max'))
+    view = df.merge(catalog, on=['codigo_producto_simulado', 'sucursal'], how='left')
+    if 'producto' not in view:
+        view['producto'] = view['nombre_catalogo'].fillna('Sin correspondencia en la base')
+    else:
+        view['producto'] = view['producto'].fillna(view['nombre_catalogo']).fillna('Sin correspondencia')
+    view['alerta_stock'] = (view.stock_actual <= view.punto_reorden).astype(int)
+    view['brecha_hasta_reorden'] = (view.punto_reorden - view.stock_actual).clip(lower=0).astype(int)
+    view['estado'] = np.where(view['alerta_stock'] == 1,
+                              'Revisar reposición', 'Stock por encima del mínimo')
+    return view.sort_values(['alerta_stock', 'brecha_hasta_reorden'], ascending=False)
+
+
+@app.errorhandler(413)
+def too_large(_):
+    flash('El archivo es demasiado grande (máximo 12 MB).', 'error')
+    return redirect(request.referrer or url_for('stock')), 413
+
+
+@app.get('/')
+def home():
+    return redirect(url_for('analitica'))
+
+
+@app.get('/analitica')
+def analitica():
+    base = load_sales()
+    df = subset_sales(base)
+    monthly = df.groupby('periodo').agg(unidades=('cantidad_vendida', 'sum'),
+                                        ventas=('importe_venta_bs', 'sum'),
+                                        alertas=('necesita_reposicion', 'sum')).reset_index()
+    charts = {
+        'monthly': {'labels': monthly.periodo.tolist(),
+                    'sales': monthly.ventas.round(2).tolist(),
+                    'alerts': monthly.alertas.tolist()},
+        'products': chart_series(df, 'producto'),
+        'branches': chart_series(df, 'sucursal'),
+    }
+    kpis = {'registros': len(df), 'unidades': int(df.cantidad_vendida.sum()),
+            'ventas': float(df.importe_venta_bs.sum()),
+            'alertas': int(df.necesita_reposicion.sum()),
+            'porcentaje': float(df.necesita_reposicion.mean() * 100) if len(df) else 0}
+    top = df.groupby('producto', as_index=False).agg(unidades=('cantidad_vendida', 'sum'),
+                                                   alertas=('necesita_reposicion', 'sum'))
+    top = top.sort_values('unidades', ascending=False).head(8).to_dict('records')
+    return render_template('analitica.html', page='analitica', charts=charts,
+                           kpis=kpis, top=top, opts=options(base), title='Analítica comercial')
+
+
+@app.get('/datos')
+def datos():
+    df = subset_sales(load_sales())
+    cols = ['id_venta', 'fecha', 'producto', 'marca_vehiculo', 'sucursal', 'canal_venta',
+            'cantidad_vendida', 'precio_venta_bs', 'importe_venta_bs', 'necesita_reposicion']
+    q = request.args.get('q', '').strip()[:80]
+    if q:
+        mask = pd.Series(False, index=df.index)
+        for c in ('id_venta', 'producto', 'marca_vehiculo', 'sucursal', 'codigo_producto_simulado'):
+            mask = mask | df[c].astype(str).str.contains(re.escape(q), case=False, na=False)
+        df = df[mask]
+    page_no = max(1, min(10000, request.args.get('p', 1, type=int)))
+    total = len(df)
+    records = df[cols].iloc[(page_no-1)*40:page_no*40].fillna('—').to_dict('records')
+    return render_template('datos.html', page='datos', title='Presentación de datos',
+                           records=records, cols=cols, total=total, page_no=page_no,
+                           pages=max(1, (total+39)//40), opts=options(load_sales()), q=q)
+
+
+@app.get('/exploracion')
+def exploracion():
+    df = load_sales()
+    types = [{'campo': c, 'tipo': str(df[c].dtype), 'nulos': int(df[c].isna().sum()),
+              'distintos': int(df[c].nunique(dropna=True))} for c in df.columns if c != 'periodo']
+    numeric = df.select_dtypes(include=np.number).drop(columns=['id_venta'], errors='ignore')
+    describe = numeric.describe().loc[['mean', 'std', 'min', '50%', 'max']].round(2)
+    return render_template('exploracion.html', page='exploracion', title='Exploración de información',
+                           rows=len(df), columns=len(df.columns)-1,
+                           missing=int(df.isna().sum().sum()), duplicates=int(df.drop(columns=['periodo']).duplicated().sum()),
+                           types=types, numerical=describe.to_dict('index'), numeric_cols=describe.columns.tolist())
+
+
+@app.get('/eda')
+def eda():
+    df = subset_sales(load_sales())
+    rates = df.groupby('producto')['necesita_reposicion'].mean().sort_values(ascending=False)
+    monthly = df.groupby('periodo').cantidad_vendida.sum()
+    counts = df.cantidad_vendida.value_counts().sort_index()
+    branches = df.groupby('sucursal').agg(unidades=('cantidad_vendida', 'sum'), alertas=('necesita_reposicion', 'sum'))
+    charts = {
+        'rates': {'labels': rates.index.tolist(), 'values': (rates.values*100).round(2).tolist()},
+        'monthly': {'labels': monthly.index.tolist(), 'values': monthly.tolist()},
+        'quantities': {'labels': counts.index.astype(str).tolist(), 'values': counts.tolist()},
+        'branches': {'labels': branches.index.tolist(), 'units': branches.unidades.tolist(),
+                     'alerts': branches.alertas.tolist()}
+    }
+    return render_template('eda.html', page='eda', charts=charts, title='Análisis EDA',
+                           opts=options(load_sales()), rows=len(df), alert_rate=df.necesita_reposicion.mean()*100 if len(df) else 0)
+
+
+@app.get('/modelo')
+def modelo():
+    uploaded = get_uploaded('modelo')
+    metrics = None
+    error_model = None
+    try:
+        metrics = model_metrics()
+    except Exception as exc:
+        error_model = f'No se pudo cargar o evaluar el modelo: {exc}'
+    comp = model_comparison()
+    if uploaded is not None:
+        preview_cols = [c for c in ('id_venta', 'producto', 'marca_vehiculo', 'sucursal',
+                                    'probabilidad_reposicion', 'prediccion_tradicional', 'prioridad_revision') if c in uploaded]
+        preview = uploaded.sort_values('probabilidad_reposicion', ascending=False)[preview_cols].head(40).to_dict('records')
+    else:
+        preview = []
+    return render_template('modelo.html', page='modelo', title='Modelo de predicción',
+                           metrics=metrics, error_model=error_model, comp=comp.to_dict('records'),
+                           comparison={'labels': comp.Modelo.tolist(), 'values': (comp.AP_CV * 100).round(2).tolist()},
+                           uploaded=uploaded is not None, count=len(uploaded) if uploaded is not None else 0,
+                           positive=int(uploaded.prediccion_tradicional.sum()) if uploaded is not None else 0,
+                           preview=preview)
+
+
+@app.post('/modelo/subir')
+def modelo_subir():
+    verify_post()
+    try:
+        df = read_uploaded_csv(request.files.get('csv_file'))
+        # Target is never used for prediction, even if a labelled file is uploaded.
+        df = df.drop(columns=['necesita_reposicion'], errors='ignore')
+        if 'probabilidad_reposicion' in df:
+            df = df.drop(columns=['probabilidad_reposicion', 'prediccion_tradicional', 'prioridad_revision'], errors='ignore')
+        result = predict_df(df)
+        store_uploaded('modelo', result)
+        flash(f'{len(result):,} registros clasificados correctamente. Los resultados son de demostración.', 'success')
+    except (ValueError, KeyError, OSError) as e:
+        flash(str(e), 'error')
+    except Exception as e:
+        app.logger.exception('Fallo la prediccion')
+        flash(f'No se pudo ejecutar el modelo: {e}', 'error')
+    return redirect(url_for('modelo'))
+
+
+@app.post('/modelo/limpiar')
+def modelo_limpiar():
+    verify_post()
+    p=upload_path('modelo')
+    if p: p.unlink(missing_ok=True)
+    session.pop('modelo_token', None)
+    flash('Se borraron los resultados de la sesión.', 'success')
+    return redirect(url_for('modelo'))
+
+
+@app.get('/stock')
+def stock():
+    file = get_uploaded('stock')
+    if file is None:
+        return render_template('stock.html', page='stock', title='Stock actual y reposición',
+                               loaded=False, data=[], stats={}, by_branch={}, simulated=False)
+    enriched = enrich_stock(file)
+    stock_alerts = enriched[enriched.alerta_stock == 1]
+    stats = {'registros': len(enriched), 'unidades': int(enriched.stock_actual.sum()),
+             'alertas': len(stock_alerts), 'brecha': int(enriched.brecha_hasta_reorden.sum()),
+             'desconocidos': int(enriched.nombre_catalogo.isna().sum())}
+    by_branch = enriched.groupby('sucursal').agg(total=('codigo_producto_simulado', 'size'),
+                                                alertas=('alerta_stock', 'sum')).reset_index()
+    simulated = bool(session.get('stock_simulated', False))
+    return render_template('stock.html', page='stock', title='Stock actual y reposición',
+                           loaded=True, data=enriched.head(120).fillna('—').to_dict('records'),
+                           stats=stats, by_branch=by_branch.to_dict('records'), simulated=simulated)
+
+
+@app.post('/stock/subir')
+def stock_subir():
+    verify_post()
+    try:
+        df = clean_stock(read_uploaded_csv(request.files.get('csv_file')))
+        store_uploaded('stock', df)
+        session['stock_simulated'] = False
+        flash(f'Inventario cargado y validado: {len(df):,} filas.', 'success')
+    except (ValueError, KeyError) as e:
+        flash(str(e), 'error')
+    return redirect(url_for('stock'))
+
+
+@app.post('/stock/ejemplo')
+def stock_ejemplo():
+    verify_post()
+    df = clean_stock(pd.read_csv(DATA/'MAZA_STOCK_EJEMPLO_SIMULADO.csv', encoding='utf-8-sig'))
+    store_uploaded('stock', df)
+    session['stock_simulated'] = True
+    flash('Ejemplo SIMULADO cargado; no corresponde al stock real de MAZA.', 'warning')
+    return redirect(url_for('stock'))
+
+
+@app.post('/stock/limpiar')
+def stock_limpiar():
+    verify_post()
+    p = upload_path('stock')
+    if p: p.unlink(missing_ok=True)
+    session.pop('stock_token', None)
+    session.pop('stock_simulated', None)
+    flash('Inventario quitado de la sesión.', 'success')
+    return redirect(url_for('stock'))
+
+
+@app.get('/reportes')
+def reportes():
+    uploaded = get_uploaded('stock')
+    metric = None
+    try: metric = model_metrics()
+    except Exception: pass
+    return render_template('reportes.html', page='reportes', title='Reportes y descargas',
+                           stock_loaded=uploaded is not None, stock_rows=len(uploaded) if uploaded is not None else 0,
+                           metrics=metric)
+
+
+@app.get('/descarga/plantilla-stock')
+def plantilla_stock():
+    return send_file(DATA/'MAZA_PLANTILLA_STOCK_ACTUAL.csv', as_attachment=True,
+                     download_name='MAZA_PLANTILLA_STOCK_ACTUAL.csv')
+
+
+@app.get('/descarga/stock-ejemplo')
+def ejemplo_stock():
+    return send_file(DATA/'MAZA_STOCK_EJEMPLO_SIMULADO.csv', as_attachment=True,
+                     download_name='MAZA_STOCK_EJEMPLO_SIMULADO.csv')
+
+
+@app.get('/descarga/stock-analizado')
+def descarga_stock():
+    df = get_uploaded('stock')
+    if df is None: abort(404, 'Debes subir primero un CSV de stock.')
+    view = enrich_stock(df)
+    return send_file(safe_csv(view), mimetype='text/csv', as_attachment=True,
+                     download_name='MAZA_analisis_stock_actual.csv')
+
+
+@app.get('/descarga/predicciones')
+def descarga_predicciones():
+    df = get_uploaded('modelo')
+    if df is None: abort(404, 'Debes clasificar primero un CSV.')
+    return send_file(safe_csv(df), mimetype='text/csv', as_attachment=True,
+                     download_name='MAZA_predicciones_random_forest.csv')
+
+
+@app.get('/descarga/ventas')
+def descarga_ventas():
+    df = subset_sales(load_sales()).drop(columns=['periodo'], errors='ignore')
+    return send_file(safe_csv(df), mimetype='text/csv', as_attachment=True,
+                     download_name='MAZA_ventas_filtradas.csv')
+
+
+@app.get('/descarga/reporte.pdf')
+def descarga_reporte_pdf():
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import cm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    sales=load_sales()
+    stock_df=get_uploaded('stock')
+    b=io.BytesIO()
+    pdf=SimpleDocTemplate(b,pagesize=A4,leftMargin=2.2*cm,rightMargin=2.2*cm,
+                          topMargin=2*cm,bottomMargin=2*cm)
+    styles=getSampleStyleSheet()
+    styles.add(ParagraphStyle(name='HeadMaza',parent=styles['Heading1'],fontName='Helvetica-Bold',fontSize=19,
+                              textColor=colors.HexColor('#c61522'),spaceAfter=10))
+    styles.add(ParagraphStyle(name='MazaSmall',parent=styles['Normal'],fontSize=9,leading=14,spaceAfter=9))
+    content=[Paragraph('MAZA INTELLIGENCE',styles['HeadMaza']),
+             Paragraph('Reporte de control del inventario | Generado: '+datetime.now().strftime('%d/%m/%Y %H:%M'), styles['MazaSmall']),
+             Paragraph('Fuente de ventas: base SIMULADA para fines académicos. El modelo clasifica alertas de ventas registradas; no pronostica demanda futura.',styles['MazaSmall']),Spacer(1,12)]
+    metrics=[['Indicador','Resultado'],['Ventas históricas',f'{len(sales):,}'],
+             ['Unidades vendidas',f'{int(sales.cantidad_vendida.sum()):,}'],
+             ['Alertas de reposición registradas',f'{int(sales.necesita_reposicion.sum()):,}']]
+    if stock_df is not None:
+        stock_view=enrich_stock(stock_df)
+        metrics.extend([['Filas de stock cargadas',str(len(stock_view))],
+                        ['Repuestos en/bajo el punto de reorden',str(int(stock_view.alerta_stock.sum()))],
+                        ['Brecha total hasta punto de reorden',str(int(stock_view.brecha_hasta_reorden.sum()))]])
+        if session.get('stock_simulated'):
+            content.append(Paragraph('ATENCIÓN: el archivo de stock utilizado es un EJEMPLO SIMULADO.',styles['MazaSmall']))
+    else:
+        content.append(Paragraph('No se ha cargado stock actual en esta sesión.',styles['MazaSmall']))
+    try:
+        m=model_metrics()
+        metrics.extend([['Modelo', 'Random Forest Classifier'],
+                        ['Average Precision TEST',f'{m["average_precision"]:.3f}'],
+                        ['Precision TEST',f'{m["precision"]*100:.1f}%'],
+                        ['Recall TEST',f'{m["recall"]*100:.1f}%']])
+    except Exception: pass
+    t=Table(metrics,colWidths=[10*cm,5.5*cm],repeatRows=1,hAlign='LEFT')
+    t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#18191e')),
+                           ('TEXTCOLOR',(0,0),(-1,0),colors.white),
+                           ('FONTNAME',(0,0),(-1,0),'Helvetica-Bold'),
+                           ('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f6f6f8')]),
+                           ('GRID',(0,0),(-1,-1),.35,colors.HexColor('#e1e3e8')),
+                           ('LEFTPADDING',(0,0),(-1,-1),12),('TOPPADDING',(0,0),(-1,-1),9),('BOTTOMPADDING',(0,0),(-1,-1),9)]))
+    content.append(t)
+    if stock_df is not None:
+        content += [Spacer(1,22),Paragraph('Repuestos que requieren revisión de stock',styles['Heading2'])]
+        rows=[['Código de repuesto','Sucursal','Stock','Mínimo']]
+        for r in enrich_stock(stock_df).query('alerta_stock == 1').head(18).itertuples():
+            rows.append([str(r.codigo_producto_simulado)[:30],str(r.sucursal)[:19],str(r.stock_actual),str(r.punto_reorden)])
+        if len(rows)>1:
+            t2=Table(rows,colWidths=[6.0*cm,5.5*cm,2*cm,2*cm],repeatRows=1)
+            t2.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#c61522')),
+                                 ('TEXTCOLOR',(0,0),(-1,0),colors.white),
+                                 ('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f8f2f3')]),
+                                 ('FONTSIZE',(0,0),(-1,-1),8),('BOTTOMPADDING',(0,0),(-1,-1),8)]))
+            content.append(t2)
+        else: content.append(Paragraph('No hay alertas al punto de reorden.',styles['MazaSmall']))
+    content += [Spacer(1,20),Paragraph('Nota: una alerta de stock compara existencias con el punto de reorden. No equivale a una orden de compra ni a una predicción futura.',styles['MazaSmall'])]
+    pdf.build(content)
+    b.seek(0)
+    return send_file(b,mimetype='application/pdf',as_attachment=True,
+                     download_name='MAZA_reporte_ejecutivo.pdf')
+
+
+if __name__ == '__main__':
+    print('\nMAZA Intelligence -> http://127.0.0.1:5000\n')
+    app.run(host='127.0.0.1', port=int(os.environ.get('PORT','5000')),debug=False)

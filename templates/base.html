@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#14151a">
+  <title>{{ title }} · MAZA Intelligence</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
+  <script defer src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <script defer src="{{ url_for('static', filename='js/app.js') }}"></script>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-image"><img src="{{ url_for('static', filename='img/logo_maza.png') }}" alt="Auto Repuestos MAZA"></div>
+      <div class="brand-title">MAZA <span>INTELLIGENCE</span></div>
+      <div class="brand-subtitle">Control inteligente del inventario</div>
+    </div>
+    <div class="nav-label">PANEL DE GESTIÓN</div>
+    <nav class="nav-list">
+      <a class="nav-link {{ 'active' if page == 'analitica' else '' }}" href="{{ url_for('analitica') }}"><i data-lucide="layout-dashboard"></i><span>Analítica</span></a>
+      <a class="nav-link {{ 'active' if page == 'modelo' else '' }}" href="{{ url_for('modelo') }}"><i data-lucide="brain-circuit"></i><span>Modelo de predicción</span></a>
+      <a class="nav-link {{ 'active' if page == 'datos' else '' }}" href="{{ url_for('datos') }}"><i data-lucide="table-2"></i><span>Presentación de datos</span></a>
+      <a class="nav-link {{ 'active' if page == 'eda' else '' }}" href="{{ url_for('eda') }}"><i data-lucide="chart-no-axes-combined"></i><span>Análisis EDA</span></a>
+      <a class="nav-link {{ 'active' if page == 'exploracion' else '' }}" href="{{ url_for('exploracion') }}"><i data-lucide="search-check"></i><span>Exploración de información</span></a>
+    </nav>
+    <div class="nav-label second">OPERACIONES</div>
+    <nav class="nav-list">
+      <a class="nav-link {{ 'active' if page == 'stock' else '' }}" href="{{ url_for('stock') }}"><i data-lucide="boxes"></i><span>Stock actual y alertas</span><span class="nav-dot"></span></a>
+      <a class="nav-link {{ 'active' if page == 'reportes' else '' }}" href="{{ url_for('reportes') }}"><i data-lucide="file-bar-chart-2"></i><span>Reportes y descargas</span></a>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="sidebar-status"><span class="status-dot"></span><span>Prototipo académico</span></div>
+      <span>Distribuidora MAZA · 2026</span>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <main class="main">
+    <header class="topbar">
+      <div class="top-left">
+        <button class="mobile-menu" id="menuButton" aria-label="Abrir navegación"><i data-lucide="menu"></i></button>
+        <div><span class="crumb">MAZA Intelligence</span><span class="crumb-sep">/</span><span class="crumb-current">{{ title }}</span></div>
+      </div>
+      <div class="top-right"><span class="top-pill"><span class="status-dot"></span> Datos simulados</span><div class="user-pill"><span class="user-avatar">M</span><span class="user-name">Panel MAZA <small>Modo demostración</small></span></div></div>
+    </header>
+    <div class="content">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}<div class="flash-wrap">{% for category, message in messages %}<div class="flash {{ category }}"><i data-lucide="{{ 'alert-triangle' if category == 'error' else ('info' if category == 'warning' else 'check-circle-2') }}"></i><span>{{ message }}</span><button type="button" onclick="this.parentNode.remove()" aria-label="Cerrar">×</button></div>{% endfor %}</div>{% endif %}
+      {% endwith %}
+      {% block content %}{% endblock %}
+      <footer class="footer">MAZA Intelligence · Proyecto Integrador <span>Modelo de clasificación de alertas · Los resultados no automatizan compras.</span></footer>
+    </div>
+  </main>
+</div>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,5 @@
+Modelo,AP_CV,AP_std,Tiempo_seg,parametros
+Regresión Logística,0.1908426864498088,0.007177576600478697,4.65,{'modelo__C': 0.1}
+Árbol de Decisión,0.19282154147841193,0.008126617654925441,2.38,"{'modelo__max_depth': 6, 'modelo__min_samples_leaf': 40}"
+Random Forest,0.1977880173512099,0.005271347006313689,63.06,"{'modelo__max_depth': 12, 'modelo__min_samples_leaf': 10, 'modelo__n_estimators': 150}"
+KNN,0.1732642035246013,0.008292677225972368,10.26,"{'modelo__n_neighbors': 25, 'modelo__p': 2, 'modelo__weights': 'distance'}"
