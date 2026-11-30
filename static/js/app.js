@@ -36,8 +36,10 @@
     if(window.mazaPage==='eda'){
       draw('ratesChart','bar',d.rates?.labels||[],[{label:'Tasa de alertas %',data:d.rates?.values||[],backgroundColor:primary,borderRadius:5,maxBarThickness:19}],{horizontal:true,options:{indexAxis:'y',plugins:{legend:{display:false}}}});
       draw('edaMonthlyChart','line',d.monthly?.labels||[],[{data:d.monthly?.values||[],label:'Unidades vendidas',borderColor:primary,backgroundColor:'rgba(223,22,40,.10)',fill:true,tension:.32,pointRadius:2,borderWidth:2.5}]);
-      draw('quantitiesChart','bar',d.quantities?.labels||[],[{data:d.quantities?.values||[],label:'Frecuencia',backgroundColor:primary,borderRadius:4}],{options:{plugins:{legend:{display:false}}}});
-      draw('edaBranchesChart','bar',d.branches?.labels||[],[{label:'Unidades',data:d.branches?.units||[],backgroundColor:primary,borderRadius:4},{label:'Alertas',data:d.branches?.alerts||[],backgroundColor:'#9ea3ad',borderRadius:4}]);
+      draw('quantitiesChart','scatter',[],[{label:'Frecuencia de ventas',data:(d.quantities?.labels||[]).map((x,i)=>({x:Number(x),y:d.quantities.values[i]})),showLine:true,borderColor:slate,backgroundColor:primary,pointBorderColor:'#fff',pointBorderWidth:2,pointRadius:6,pointHoverRadius:8,borderWidth:2,tension:0}],{options:{scales:{x:{type:'linear',beginAtZero:true,ticks:{precision:0},title:{display:true,text:'Unidades por venta'}},y:{beginAtZero:true,title:{display:true,text:'Número de ventas'}}},plugins:{legend:{display:false}}}});
+      const branchUnits=d.branches?.units||[], branchAlerts=d.branches?.alerts||[];
+      const branchColors=['#c81025','#20232b','#a3a8b3','#e99aa6','#7b2334'];
+      draw('edaBranchesChart','doughnut',d.branches?.labels||[],[{label:'Unidades vendidas',data:branchUnits,backgroundColor:branchColors,borderColor:'#fff',borderWidth:4,hoverOffset:8}],{options:{cutout:'65%',plugins:{legend:{display:true,position:'bottom',labels:{usePointStyle:true,padding:15}},tooltip:{callbacks:{label:ctx=>{const total=branchUnits.reduce((a,b)=>a+b,0);return 'Unidades: '+fmt(ctx.raw)+' ('+(total?100*ctx.raw/total:0).toFixed(1)+'%)';},afterLabel:ctx=>'Alertas observadas: '+fmt(branchAlerts[ctx.dataIndex]||0)}}}}});
     }
     if(window.mazaPage==='stock'){
       draw('stockBranchChart','bar',d.map(r=>r.sucursal),[{label:'Códigos',data:d.map(r=>r.total),backgroundColor:slate,borderRadius:5},{label:'Con alerta',data:d.map(r=>r.alertas),backgroundColor:primary,borderRadius:5}]);
