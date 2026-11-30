@@ -12,42 +12,32 @@
   <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script defer src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
   <script defer src="{{ url_for('static', filename='js/app.js') }}"></script>
+<style>
+.app-shell{display:block}.maza-header{background:#17181d;color:#fff;position:sticky;top:0;z-index:20;border-bottom:3px solid #c81025}
+.maza-header-inner,.maza-nav{max-width:1600px;margin:auto;padding:12px 28px;display:flex;align-items:center;gap:16px}
+.maza-header-inner{justify-content:space-between}.maza-brand{display:flex;align-items:center;gap:12px}.maza-brand img{width:48px;height:48px;object-fit:contain;background:white;border-radius:9px;padding:3px}.maza-brand strong{display:block;font:800 20px var(--title)}.maza-brand strong span{font-size:11px;color:#ff8796;letter-spacing:.1em}.maza-brand small{display:block;color:#c2c4cc;font-size:11px}.maza-header-right{display:flex;align-items:center;gap:16px}.maza-demo,.maza-report{display:flex;align-items:center;gap:7px;font-size:12px}.maza-demo{color:#d1d3d9}.maza-report{background:#c81025;padding:10px 14px;border-radius:8px;font-weight:700}.maza-header svg{width:18px;height:18px}
+.maza-nav{padding-top:0;padding-bottom:0;gap:5px;overflow-x:auto;scrollbar-width:thin}.maza-nav a{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;padding:13px 14px;white-space:nowrap;color:#d4d5dc;font-size:13px;border-radius:9px 9px 0 0}.maza-nav a:hover{background:#34353d;color:#fff}.maza-nav a.selected{background:#c81025;color:white;font-weight:800}
+.maza-main{margin:0;width:100%}.maza-main .content{padding:24px 28px}.maza-main .page-intro{background:transparent;color:var(--ink);padding:0;border-radius:0;overflow:visible}.maza-main .page-intro p{color:var(--muted)}.maza-main .page-intro .eyebrow{color:var(--red-dark)}.maza-main .page-intro .btn-outline{border-color:var(--border)}.maza-main .page-intro .eyebrow span{background:var(--red)}.maza-main .page-intro h1{font-size:clamp(25px,3vw,34px)}
+@media(max-width:720px){.maza-header-inner,.maza-nav{padding-left:12px;padding-right:12px}.maza-nav a{flex:none;padding:11px 12px}.maza-demo{display:none}.maza-brand strong{font-size:16px}.maza-brand strong span{display:block;font-size:9px}.maza-brand small{display:none}.maza-main .content{padding:18px 14px}.maza-report{padding:8px}.maza-header{position:relative}}
+</style>
 </head>
 <body>
 <div class="app-shell">
-  <aside class="sidebar" id="sidebar">
-    <div class="brand">
-      <div class="brand-image"><img src="{{ url_for('static', filename='img/logo_maza.png') }}" alt="Auto Repuestos MAZA"></div>
-      <div class="brand-title">MAZA <span>INTELLIGENCE</span></div>
-      <div class="brand-subtitle">Control inteligente del inventario</div>
+  <header class="maza-header">
+    <div class="maza-header-inner">
+      <a class="maza-brand" href="{{ url_for('analitica') }}">
+        <img src="{{ url_for('static', filename='img/logo_maza.png') }}" alt="Logo MAZA">
+        <div><strong>MAZA <span>INTELLIGENCE</span></strong><small>Centro de gestión comercial</small></div>
+      </a>
+      <div class="maza-header-right"><span class="maza-demo"><i data-lucide="flask-conical"></i> Datos simulados</span><a class="maza-report" href="{{ url_for('reportes') }}"><i data-lucide="download"></i> Reportes</a></div>
     </div>
-    <div class="nav-label">PANEL DE GESTIÓN</div>
-    <nav class="nav-list">
-      <a class="nav-link {{ 'active' if page == 'analitica' else '' }}" href="{{ url_for('analitica') }}"><i data-lucide="layout-dashboard"></i><span>Analítica</span></a>
-      <a class="nav-link {{ 'active' if page == 'modelo' else '' }}" href="{{ url_for('modelo') }}"><i data-lucide="brain-circuit"></i><span>Modelo de predicción</span></a>
-      <a class="nav-link {{ 'active' if page == 'datos' else '' }}" href="{{ url_for('datos') }}"><i data-lucide="table-2"></i><span>Presentación de datos</span></a>
-      <a class="nav-link {{ 'active' if page == 'eda' else '' }}" href="{{ url_for('eda') }}"><i data-lucide="chart-no-axes-combined"></i><span>Análisis EDA</span></a>
-      <a class="nav-link {{ 'active' if page == 'exploracion' else '' }}" href="{{ url_for('exploracion') }}"><i data-lucide="search-check"></i><span>Exploración de información</span></a>
+    <nav class="maza-nav" aria-label="Navegación principal">
+      {% for endpoint, label, icon in [('analitica','Resumen','gauge'),('stock','Inventario','warehouse'),('modelo','Predicciones','scan-line'),('datos','Datos','database'),('eda','Análisis EDA','chart-column-increasing'),('exploracion','Exploración','list-checks'),('reportes','Reportes','files')] %}
+      <a href="{{ url_for(endpoint) }}" class="{{ 'selected' if page == endpoint else '' }}" {% if page == endpoint %}aria-current="page"{% endif %}><i data-lucide="{{ icon }}"></i><span>{{ label }}</span></a>
+      {% endfor %}
     </nav>
-    <div class="nav-label second">OPERACIONES</div>
-    <nav class="nav-list">
-      <a class="nav-link {{ 'active' if page == 'stock' else '' }}" href="{{ url_for('stock') }}"><i data-lucide="boxes"></i><span>Stock actual y alertas</span><span class="nav-dot"></span></a>
-      <a class="nav-link {{ 'active' if page == 'reportes' else '' }}" href="{{ url_for('reportes') }}"><i data-lucide="file-bar-chart-2"></i><span>Reportes y descargas</span></a>
-    </nav>
-    <div class="sidebar-bottom">
-      <div class="sidebar-status"><span class="status-dot"></span><span>Prototipo académico</span></div>
-      <span>Distribuidora MAZA · 2026</span>
-    </div>
-  </aside>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-  <main class="main">
-    <header class="topbar">
-      <div class="top-left">
-        <button class="mobile-menu" id="menuButton" aria-label="Abrir navegación"><i data-lucide="menu"></i></button>
-        <div><span class="crumb">MAZA Intelligence</span><span class="crumb-sep">/</span><span class="crumb-current">{{ title }}</span></div>
-      </div>
-      <div class="top-right"><span class="top-pill"><span class="status-dot"></span> Datos simulados</span><div class="user-pill"><span class="user-avatar">M</span><span class="user-name">Panel MAZA <small>Modo demostración</small></span></div></div>
-    </header>
+  </header>
+  <main class="main maza-main">
     <div class="content">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}<div class="flash-wrap">{% for category, message in messages %}<div class="flash {{ category }}"><i data-lucide="{{ 'alert-triangle' if category == 'error' else ('info' if category == 'warning' else 'check-circle-2') }}"></i><span>{{ message }}</span><button type="button" onclick="this.parentNode.remove()" aria-label="Cerrar">×</button></div>{% endfor %}</div>{% endif %}
