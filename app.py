@@ -62,8 +62,52 @@ def inject_globals():
 
 
 def verify_post():
-    if not secrets.compare_digest(session.get('csrf', ''), request.form.get('_csrf', '')):
+    if not session.get('csrf') or not secrets.compare_digest(session['csrf'].encode('utf-8'), request.form.get('_csrf', '').encode('utf-8')):
         abort(400, 'Solicitud caducada. Actualiza la página e intenta de nuevo.')
+
+
+@app.before_request
+def require_login():
+    if request.endpoint in ('login', 'static'):
+        return None
+    if not session.get('maza_authenticated'):
+        return redirect(url_for('login'))
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if session.get('maza_authenticated'):
+        return redirect(url_for('analitica'))
+    error = None
+    if request.method == 'POST':
+        verify_post()
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
+        expected = os.environ.get('MAZA_PASSWORD')
+        if not expected:
+            error = 'Configura MAZA_PASSWORD en la terminal antes de iniciar el servidor.'
+        elif (secrets.compare_digest(username.encode('utf-8'), b'MAZA')
+              and secrets.compare_digest(password.encode('utf-8'), expected.encode('utf-8'))):
+            session.clear()
+            session['maza_authenticated'] = True
+            return redirect(url_for('analitica'))
+        else:
+            error = 'Usuario o contraseña incorrectos.'
+    return render_template('login.html', error=error)
+
+
+@app.post('/logout')
+def logout():
+    verify_post()
+    session.clear()
+    return redirect(url_for('login'))
+
+
+@app.after_request
+def private_pages(response):
+    if request.endpoint != 'static':
+        response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @lru_cache(maxsize=1)
