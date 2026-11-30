@@ -313,11 +313,25 @@ def analitica():
             'ventas': float(df.importe_venta_bs.sum()),
             'alertas': int(df.necesita_reposicion.sum()),
             'porcentaje': float(df.necesita_reposicion.mean() * 100) if len(df) else 0}
-    top = df.groupby('producto', as_index=False).agg(unidades=('cantidad_vendida', 'sum'),
-                                                   alertas=('necesita_reposicion', 'sum'))
-    top = top.sort_values('unidades', ascending=False).head(8).to_dict('records')
+    top = df.groupby('producto', as_index=False).agg(
+        unidades=('cantidad_vendida', 'sum'),
+        alertas=('necesita_reposicion', 'sum'),
+        registros=('necesita_reposicion', 'count'))
+    top['tasa'] = (100 * top.alertas / top.registros.replace(0, np.nan)).fillna(0)
+    top = top.sort_values(['tasa', 'alertas'], ascending=False).to_dict('records')
+    inventory = get_uploaded('stock')
+    stock_summary = None
+    if inventory is not None:
+        stock_view = enrich_stock(inventory)
+        stock_summary = {
+            'total': len(stock_view),
+            'agotados': int((stock_view.stock_actual == 0).sum()),
+            'alertas': int(stock_view.alerta_stock.sum()),
+            'sin_alerta': int((stock_view.alerta_stock == 0).sum()),
+            'simulado': bool(session.get('stock_simulated', False))}
     return render_template('analitica.html', page='analitica', charts=charts,
-                           kpis=kpis, top=top, opts=options(base), title='Analítica comercial')
+                           kpis=kpis, top=top, opts=options(base),
+                           stock_summary=stock_summary, title='Resumen ejecutivo')
 
 
 @app.get('/datos')
