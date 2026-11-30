@@ -22,7 +22,7 @@ from flask import (Flask, abort, flash, redirect, render_template, request,
                    send_file, session, url_for)
 from sklearn.metrics import (accuracy_score, average_precision_score,
                              confusion_matrix, f1_score, precision_score,
-                             recall_score, roc_auc_score)
+                             recall_score, roc_auc_score, roc_curve, precision_recall_curve)
 from sklearn.model_selection import train_test_split
 
 ROOT = Path(__file__).resolve().parent
@@ -133,7 +133,13 @@ def model_metrics():
     pred = model.predict_proba(X_test)[:, 1]
     positive = (pred >= PREDICT_THRESHOLD).astype(int)
     tn, fp, fn, tp = confusion_matrix(y_test, positive).ravel()
+    fpr, tpr, _ = roc_curve(y_test, pred)
+    pr_precision, pr_recall, _ = precision_recall_curve(y_test, pred)
     return dict(
+        model_name=type(model.named_steps['modelo']).__name__,
+        features=len(model.feature_names_in_), baseline=float(y_test.mean()),
+        roc=[{'x':float(x),'y':float(y)} for x,y in zip(fpr,tpr)],
+        pr=[{'x':float(x),'y':float(y)} for x,y in zip(pr_recall,pr_precision)],
         accuracy=float(accuracy_score(y_test, positive)),
         precision=float(precision_score(y_test, positive, zero_division=0)),
         recall=float(recall_score(y_test, positive, zero_division=0)),
@@ -357,12 +363,12 @@ def datos():
 def exploracion():
     df = load_sales()
     types = [{'campo': c, 'tipo': str(df[c].dtype), 'nulos': int(df[c].isna().sum()),
-              'distintos': int(df[c].nunique(dropna=True))} for c in df.columns if c != 'periodo']
+              'distintos': int(df[c].nunique(dropna=True)), 'rol': ('Objetivo' if c=='necesita_reposicion' else 'Excluida del ML' if c in EXCLUDE_COLS else 'Predictora candidata')} for c in df.columns if c != 'periodo']
     numeric = df.select_dtypes(include=np.number).drop(columns=['id_venta'], errors='ignore')
     describe = numeric.describe().loc[['mean', 'std', 'min', '50%', 'max']].round(2)
     return render_template('exploracion.html', page='exploracion', title='Exploración de información',
                            rows=len(df), columns=len(df.columns)-1,
-                           missing=int(df.isna().sum().sum()), duplicates=int(df.drop(columns=['periodo']).duplicated().sum()),
+                           missing=int(df.drop(columns=['periodo']).isna().sum().sum()), completeness=100*(1-df.drop(columns=['periodo']).isna().sum().sum()/max(1,df.drop(columns=['periodo']).size)), duplicate_ids=int(df.id_venta.duplicated().sum()), duplicates=int(df.drop(columns=['periodo']).duplicated().sum()),
                            types=types, numerical=describe.to_dict('index'), numeric_cols=describe.columns.tolist())
 
 
@@ -373,7 +379,11 @@ def eda():
     monthly = df.groupby('periodo').cantidad_vendida.sum()
     counts = df.cantidad_vendida.value_counts().sort_index()
     branches = df.groupby('sucursal').agg(unidades=('cantidad_vendida', 'sum'), alertas=('necesita_reposicion', 'sum'))
+    target = df.necesita_reposicion.value_counts().reindex([0,1],fill_value=0)
+    channel = df.groupby('canal_venta').necesita_reposicion.agg(['mean','count']).sort_values('mean',ascending=False)
     charts = {
+        'target': {'labels':['Sin alerta','Con alerta'],'values':target.tolist()},
+        'channels': {'labels':channel.index.tolist(),'values':(channel['mean']*100).round(2).tolist(),'counts':channel['count'].tolist()},
         'rates': {'labels': rates.index.tolist(), 'values': (rates.values*100).round(2).tolist()},
         'monthly': {'labels': monthly.index.tolist(), 'values': monthly.tolist()},
         'quantities': {'labels': counts.index.astype(str).tolist(), 'values': counts.tolist()},
@@ -393,7 +403,12 @@ def modelo():
         metrics = model_metrics()
     except Exception as exc:
         error_model = f'No se pudo cargar o evaluar el modelo: {exc}'
-    comp = model_comparison()
+    try:
+        comp = model_comparison()
+    except (OSError, KeyError, ValueError):
+        comp = pd.DataFrame(columns=['Modelo','AP_CV'])
+    priorities = {p: int((uploaded['prioridad_revision'] == p).sum()) if uploaded is not None else 0
+                  for p in ('Muy alta','Alta','Media','Baja')}
     if uploaded is not None:
         preview_cols = [c for c in ('id_venta', 'producto', 'marca_vehiculo', 'sucursal',
                                     'probabilidad_reposicion', 'prediccion_tradicional', 'prioridad_revision') if c in uploaded]
@@ -402,7 +417,7 @@ def modelo():
         preview = []
     return render_template('modelo.html', page='modelo', title='Modelo de predicción',
                            metrics=metrics, error_model=error_model, comp=comp.to_dict('records'),
-                           comparison={'labels': comp.Modelo.tolist(), 'values': (comp.AP_CV * 100).round(2).tolist()},
+                           comparison={'labels': comp.Modelo.tolist(), 'values': (comp.AP_CV * 100).round(2).tolist(), 'roc': metrics['roc'] if metrics else [], 'pr': metrics['pr'] if metrics else [], 'baseline': metrics['baseline'] if metrics else 0, 'priorities': priorities}, priorities=priorities,
                            uploaded=uploaded is not None, count=len(uploaded) if uploaded is not None else 0,
                            positive=int(uploaded.prediccion_tradicional.sum()) if uploaded is not None else 0,
                            preview=preview)
@@ -446,6 +461,23 @@ def stock():
                                loaded=False, data=[], stats={}, by_branch={}, simulated=False)
     enriched = enrich_stock(file)
     stock_alerts = enriched[enriched.alerta_stock == 1]
+    enriched = enriched.assign(nivel=np.select(
+        [enriched.stock_actual.eq(0), enriched.stock_actual.lt(enriched.punto_reorden), enriched.stock_actual.eq(enriched.punto_reorden)],
+        ['Agotado','Bajo mínimo','En mínimo'], default='Sobre mínimo'))
+    stock_levels = {str(k):int(v) for k,v in enriched.nivel.value_counts().items()}
+    selected_branch = request.args.get('sucursal','')
+    selected_level = request.args.get('nivel','')
+    search = request.args.get('q','').strip()[:80]
+    visible = enriched
+    if selected_branch:
+        visible = visible[visible.sucursal.eq(selected_branch)]
+    if selected_level:
+        visible = visible[visible.nivel.eq(selected_level)]
+    if search:
+        visible = visible[visible.codigo_producto_simulado.astype(str).str.contains(search,case=False,regex=False) | visible.producto.astype(str).str.contains(search,case=False,regex=False)]
+    visible = visible.sort_values(['stock_actual','brecha_hasta_reorden'],ascending=[True,False])
+    visible = visible.sort_values('nivel',key=lambda c:c.map({'Agotado':0,'Bajo mínimo':1,'En mínimo':2,'Sobre mínimo':3}),kind='stable')
+    total_visible = len(visible)
     stats = {'registros': len(enriched), 'unidades': int(enriched.stock_actual.sum()),
              'alertas': len(stock_alerts), 'brecha': int(enriched.brecha_hasta_reorden.sum()),
              'desconocidos': int(enriched.nombre_catalogo.isna().sum())}
@@ -453,7 +485,7 @@ def stock():
                                                 alertas=('alerta_stock', 'sum')).reset_index()
     simulated = bool(session.get('stock_simulated', False))
     return render_template('stock.html', page='stock', title='Stock actual y reposición',
-                           loaded=True, data=enriched.head(120).fillna('—').to_dict('records'),
+                           loaded=True, data=visible.head(120).fillna('—').to_dict('records'), stock_levels=stock_levels, stock_branches=sorted(enriched.sucursal.unique().tolist()), total_visible=total_visible,
                            stats=stats, by_branch=by_branch.to_dict('records'), simulated=simulated)
 
 
@@ -494,12 +526,13 @@ def stock_limpiar():
 @app.get('/reportes')
 def reportes():
     uploaded = get_uploaded('stock')
+    predictions = get_uploaded('modelo')
     metric = None
     try: metric = model_metrics()
     except Exception: pass
     return render_template('reportes.html', page='reportes', title='Reportes y descargas',
                            stock_loaded=uploaded is not None, stock_rows=len(uploaded) if uploaded is not None else 0,
-                           metrics=metric)
+                           metrics=metric, predictions_loaded=predictions is not None)
 
 
 @app.get('/descarga/plantilla-stock')
@@ -528,7 +561,7 @@ def descarga_predicciones():
     df = get_uploaded('modelo')
     if df is None: abort(404, 'Debes clasificar primero un CSV.')
     return send_file(safe_csv(df), mimetype='text/csv', as_attachment=True,
-                     download_name='MAZA_predicciones_random_forest.csv')
+                     download_name='MAZA_predicciones_clasificacion.csv')
 
 
 @app.get('/descarga/ventas')
@@ -572,7 +605,7 @@ def descarga_reporte_pdf():
         content.append(Paragraph('No se ha cargado stock actual en esta sesión.',styles['MazaSmall']))
     try:
         m=model_metrics()
-        metrics.extend([['Modelo', 'Random Forest Classifier'],
+        metrics.extend([['Modelo', m['model_name']],
                         ['Average Precision TEST',f'{m["average_precision"]:.3f}'],
                         ['Precision TEST',f'{m["precision"]*100:.1f}%'],
                         ['Recall TEST',f'{m["recall"]*100:.1f}%']])
