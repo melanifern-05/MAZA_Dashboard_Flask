@@ -32,7 +32,7 @@
       <div class="maza-header-right"><span class="maza-demo"><i data-lucide="flask-conical"></i> Datos simulados</span><a class="maza-report" href="{{ url_for('reportes') }}"><i data-lucide="download"></i> Reportes</a></div>
     </div>
     <nav class="maza-nav" aria-label="Navegación principal">
-      {% for endpoint, label, icon in [('analitica','Resumen','gauge'),('stock','Inventario','warehouse'),('modelo','Predicciones','scan-line'),('eda','Análisis EDA','chart-column-increasing'),('exploracion','Exploración','list-checks'),('reportes','Reportes','files')] %}
+      {% for endpoint, label, icon in [('analitica','Resumen','gauge'),('stock','Inventario','warehouse'),('modelo','Machine Learning','brain-circuit'),('eda','Análisis EDA','chart-column-increasing'),('exploracion','Calidad de datos','list-checks'),('reportes','Reportes','files')] %}
       <a href="{{ url_for(endpoint) }}" class="{{ 'selected' if page == endpoint else '' }}" {% if page == endpoint %}aria-current="page"{% endif %}><i data-lucide="{{ icon }}"></i><span>{{ label }}</span></a>
       {% endfor %}
     </nav>
