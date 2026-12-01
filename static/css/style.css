@@ -52,3 +52,4 @@ body{font-size:14px}
 @media(max-width:720px){.page-intro{padding:20px}.panel{padding:16px}.kpi{padding:16px}.topbar .crumb-current{overflow-wrap:anywhere}.filter-field{min-width:120px}.eda-summary{grid-template-columns:1fr}.chart-space.large,.chart-space.tall{height:280px}}
 @media(max-width:420px){.kpi-grid{grid-template-columns:1fr}.report-kpis,.result-stats{grid-template-columns:1fr}.page-intro .btn{white-space:normal}.confusion-grid{grid-template-columns:65px 1fr 1fr}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important;animation:none!important}}
+
