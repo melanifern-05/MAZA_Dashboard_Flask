@@ -617,68 +617,151 @@ def descarga_ventas():
 
 @app.get('/descarga/reporte.pdf')
 def descarga_reporte_pdf():
+    from datetime import timezone, timedelta
+    from xml.sax.saxutils import escape
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import cm
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-    sales=load_sales()
-    stock_df=get_uploaded('stock')
-    b=io.BytesIO()
-    pdf=SimpleDocTemplate(b,pagesize=A4,leftMargin=2.2*cm,rightMargin=2.2*cm,
-                          topMargin=2*cm,bottomMargin=2*cm)
-    styles=getSampleStyleSheet()
-    styles.add(ParagraphStyle(name='HeadMaza',parent=styles['Heading1'],fontName='Helvetica-Bold',fontSize=19,
-                              textColor=colors.HexColor('#c61522'),spaceAfter=10))
-    styles.add(ParagraphStyle(name='MazaSmall',parent=styles['Normal'],fontSize=9,leading=14,spaceAfter=9))
-    content=[Paragraph('MAZA INTELLIGENCE',styles['HeadMaza']),
-             Paragraph('Reporte de control del inventario | Generado: '+datetime.now().strftime('%d/%m/%Y %H:%M'), styles['MazaSmall']),
-             Paragraph('Fuente de ventas: base SIMULADA para fines académicos. El modelo clasifica alertas de ventas registradas; no pronostica demanda futura.',styles['MazaSmall']),Spacer(1,12)]
-    metrics=[['Indicador','Resultado'],['Ventas históricas',f'{len(sales):,}'],
-             ['Unidades vendidas',f'{int(sales.cantidad_vendida.sum()):,}'],
-             ['Alertas de reposición registradas',f'{int(sales.necesita_reposicion.sum()):,}']]
-    if stock_df is not None:
-        stock_view=enrich_stock(stock_df)
-        metrics.extend([['Filas de stock cargadas',str(len(stock_view))],
-                        ['Repuestos en/bajo el punto de reorden',str(int(stock_view.alerta_stock.sum()))],
-                        ['Brecha total hasta punto de reorden',str(int(stock_view.brecha_hasta_reorden.sum()))]])
-        if session.get('stock_simulated'):
-            content.append(Paragraph('ATENCIÓN: el archivo de stock utilizado es un EJEMPLO SIMULADO.',styles['MazaSmall']))
+    from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, TableStyle
+
+    sales = load_sales()
+    stock = get_uploaded('stock')
+    stock_view = enrich_stock(stock) if stock is not None else None
+    buffer = io.BytesIO()
+    pdf = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=1.65 * cm,
+                            rightMargin=1.65 * cm, topMargin=1.55 * cm,
+                            bottomMargin=1.65 * cm, title='Resumen ejecutivo de inventario MAZA')
+    red = colors.HexColor('#a51d35')
+    ink = colors.HexColor('#22252e')
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle('ExecutiveTitle', parent=styles['Heading1'], fontSize=23,
+                              leading=27, textColor=ink, spaceAfter=9))
+    styles.add(ParagraphStyle('ExecutiveText', parent=styles['Normal'], fontSize=10,
+                              leading=14, spaceAfter=8, textColor=ink))
+    styles.add(ParagraphStyle('ExecutiveCell', parent=styles['Normal'], fontSize=8.8,
+                              leading=11.5, textColor=ink, splitLongWords=1))
+    styles.add(ParagraphStyle('ExecutiveHeader', parent=styles['ExecutiveCell'],
+                              fontName='Helvetica-Bold', textColor=colors.white))
+    styles['Heading2'].textColor = red
+
+    def paragraph(value, style='ExecutiveText'):
+        return Paragraph(escape(str(value)), styles[style])
+
+    def number(value):
+        return f'{int(value):,}'.replace(',', '.')
+
+    def percentage(fraction):
+        return f'{fraction * 100:.1f}'.replace('.', ',') + ' %'
+
+    def table(headings, rows, proportions):
+        cells = [[paragraph(value, 'ExecutiveHeader') for value in headings]]
+        cells.extend([paragraph(value, 'ExecutiveCell') for value in row] for row in rows)
+        result = LongTable(cells, colWidths=[pdf.width * width for width in proportions],
+                           repeatRows=1, hAlign='LEFT')
+        result.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), ink),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f5f5f7')]),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('TOPPADDING', (0, 0), (-1, -1), 6),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+            ('LINEBELOW', (0, 0), (-1, -1), .3, colors.HexColor('#e1e3e8')),
+        ]))
+        return result
+
+    def footer(canvas, document):
+        canvas.saveState()
+        canvas.setFont('Helvetica', 8)
+        canvas.setFillColor(ink)
+        canvas.drawString(document.leftMargin, 21, 'Distribuidora MAZA  |  Resumen ejecutivo')
+        canvas.drawRightString(A4[0] - document.rightMargin, 21, f'Página {document.page}')
+        canvas.restoreState()
+
+    stamp = datetime.now(timezone(timedelta(hours=-4))).strftime('%d/%m/%Y %H:%M')
+    content = [
+        paragraph('Resumen ejecutivo de inventario', 'ExecutiveTitle'),
+        paragraph(f'Distribuidora MAZA  |  {stamp} (hora de Bolivia)'),
+    ]
+    if stock_view is None:
+        content.append(paragraph('No hay un archivo de existencias cargado en esta sesión. '
+                                 'Cargue el inventario vigente en Control de stock y vuelva a descargar este reporte.'))
     else:
-        content.append(Paragraph('No se ha cargado stock actual en esta sesión.',styles['MazaSmall']))
+        pending = stock_view.loc[stock_view['alerta_stock'].eq(1)]
+        source = ('Ejemplo de inventario simulado. Use estas cifras solo para la demostración.'
+                  if session.get('stock_simulated') else
+                  'Inventario del archivo cargado en esta sesión. Confirme que las existencias estén actualizadas.')
+        stock_rows = [
+            ('Registros de inventario', number(len(stock_view)), 'Cada fila corresponde a un código de repuesto y una sucursal.'),
+            ('Casos para revisar', number(len(pending)), 'Registros con existencias iguales o inferiores a su mínimo.'),
+            ('Registros sin existencias', number(stock_view.stock_actual.eq(0).sum()), 'Casos en los que el archivo reporta cero unidades.'),
+            ('Brecha total al mínimo', number(pending.brecha_hasta_reorden.sum()), 'Unidades necesarias para alcanzar los mínimos registrados. Sirve de referencia para la revisión.'),
+        ]
+        content.extend([
+            paragraph('Existencias que requieren atención', 'Heading2'),
+            paragraph(source),
+            table(['Indicador', 'Total', 'Cómo interpretarlo'], stock_rows, [.28, .12, .60]),
+            paragraph('Verifique el conteo y los pedidos pendientes antes de comprar. '
+                      'Empiece por los repuestos agotados y después revise las mayores brechas.'),
+        ])
+
+    content.extend([
+        paragraph('Historial de ventas simulado', 'Heading2'),
+        table(['Indicador', 'Total', 'Cómo interpretarlo'], [
+            ('Ventas históricas', number(len(sales)), 'Operaciones incluidas en la base académica. Una venta puede contener varias unidades.'),
+            ('Unidades vendidas', number(sales.cantidad_vendida.sum()), 'Cantidad acumulada en las operaciones de la base simulada.'),
+            ('Ventas con alerta', number(sales.necesita_reposicion.sum()), 'Ventas simuladas tras las cuales el stock quedó en el mínimo o por debajo. Un mismo repuesto puede aparecer en varias ventas.'),
+        ], [.28, .12, .60]),
+    ])
+
+    if stock_view is not None:
+        content.append(paragraph('Lista de repuestos para revisar', 'Heading2'))
+        if pending.empty:
+            content.append(paragraph('Todos los registros del archivo tienen existencias por encima de su mínimo.'))
+        else:
+            visible = pending.assign(agotado=pending.stock_actual.eq(0)).sort_values(
+                ['agotado', 'brecha_hasta_reorden', 'stock_actual'],
+                ascending=[False, False, True]).head(18)
+            content.extend([
+                paragraph(f'Se muestran {len(visible)} de {len(pending)} casos. Para consultar todos los registros, use la descarga CSV de Control de stock.'),
+                table(['Código de repuesto', 'Sucursal', 'Stock', 'Mínimo', 'Brecha'], [
+                    (row.codigo_producto_simulado, row.sucursal, number(row.stock_actual),
+                     number(row.punto_reorden), number(row.brecha_hasta_reorden))
+                    for row in visible.itertuples(index=False)
+                ], [.31, .27, .14, .14, .14]),
+                paragraph('Qué significa cada columna', 'Heading2'),
+                table(['Columna', 'Para qué sirve'], [
+                    ('Código de repuesto', 'Identifica el artículo exacto que debe buscar en el catálogo o en el sistema de inventario.'),
+                    ('Sucursal', 'Indica dónde comprobar el conteo. Un mismo repuesto puede tener una situación distinta en otra sucursal.'),
+                    ('Stock', 'Unidades disponibles según el archivo cargado. Si el valor es cero, el archivo reporta agotamiento.'),
+                    ('Mínimo', 'Nivel de existencias que activa una revisión. La alerta se activa al llegar a ese nivel o quedar por debajo.'),
+                    ('Brecha', 'Unidades que faltan para llegar al mínimo. Si el stock es 5 y el mínimo es 8, la brecha es 3. Si el stock es 8, la brecha es 0 y el caso sigue en revisión.'),
+                ], [.25, .75]),
+            ])
+
+    content.extend([
+        paragraph('Cómo usar las alertas del modelo', 'Heading2'),
+        paragraph('El modelo de Predicción de reposición prioriza ventas ya registradas para revisión. '
+                  'El semáforo de existencias se calcula directamente con el stock y el mínimo del archivo. '
+                  'Para decidir una compra, compruebe el conteo, los pedidos en camino, el plazo del proveedor y las ventas recientes.'),
+    ])
     try:
-        m=model_metrics()
-        metrics.extend([['Modelo', m['model_name']],
-                        ['Average Precision TEST',f'{m["average_precision"]:.3f}'],
-                        ['Precision TEST',f'{m["precision"]*100:.1f}%'],
-                        ['Recall TEST',f'{m["recall"]*100:.1f}%']])
-    except Exception: pass
-    t=Table(metrics,colWidths=[10*cm,5.5*cm],repeatRows=1,hAlign='LEFT')
-    t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#18191e')),
-                           ('TEXTCOLOR',(0,0),(-1,0),colors.white),
-                           ('FONTNAME',(0,0),(-1,0),'Helvetica-Bold'),
-                           ('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f6f6f8')]),
-                           ('GRID',(0,0),(-1,-1),.35,colors.HexColor('#e1e3e8')),
-                           ('LEFTPADDING',(0,0),(-1,-1),12),('TOPPADDING',(0,0),(-1,-1),9),('BOTTOMPADDING',(0,0),(-1,-1),9)]))
-    content.append(t)
-    if stock_df is not None:
-        content += [Spacer(1,22),Paragraph('Repuestos que requieren revisión de stock',styles['Heading2'])]
-        rows=[['Código de repuesto','Sucursal','Stock','Mínimo']]
-        for r in enrich_stock(stock_df).query('alerta_stock == 1').head(18).itertuples():
-            rows.append([str(r.codigo_producto_simulado)[:30],str(r.sucursal)[:19],str(r.stock_actual),str(r.punto_reorden)])
-        if len(rows)>1:
-            t2=Table(rows,colWidths=[6.0*cm,5.5*cm,2*cm,2*cm],repeatRows=1)
-            t2.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#c61522')),
-                                 ('TEXTCOLOR',(0,0),(-1,0),colors.white),
-                                 ('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f8f2f3')]),
-                                 ('FONTSIZE',(0,0),(-1,-1),8),('BOTTOMPADDING',(0,0),(-1,-1),8)]))
-            content.append(t2)
-        else: content.append(Paragraph('No hay alertas al punto de reorden.',styles['MazaSmall']))
-    content += [Spacer(1,20),Paragraph('Nota: una alerta de stock compara existencias con el punto de reorden. No equivale a una orden de compra ni a una predicción futura.',styles['MazaSmall'])]
-    pdf.build(content)
-    b.seek(0)
-    return send_file(b,mimetype='application/pdf',as_attachment=True,
+        metrics = model_metrics()
+    except Exception:
+        app.logger.exception('No se pudieron calcular las métricas para el resumen ejecutivo')
+        content.append(paragraph('Métricas de la prueba del modelo no disponibles en este momento.'))
+    else:
+        name = {'RandomForestClassifier': 'Random Forest'}.get(metrics['model_name'], metrics['model_name'])
+        content.extend([
+            paragraph(f'Modelo evaluado: {name}. Resultados de la prueba con ventas simuladas.'),
+            table(['Indicador', 'Resultado', 'Qué significa para la revisión'], [
+                ('Precisión de alertas', percentage(metrics['precision']), 'De cada 100 avisos del modelo, aproximadamente esta cantidad coincidió con una alerta observada en la prueba.'),
+                ('Alertas detectadas', percentage(metrics['recall']), 'De cada 100 alertas observadas en la prueba, aproximadamente esta cantidad fue detectada por el modelo.'),
+                ('Average Precision (AP)', f'{metrics["average_precision"]:.3f}'.replace('.', ','), 'Resume, en una escala de 0 a 1, qué tan bien ordena el modelo los casos con alerta.'),
+            ], [.28, .14, .58]),
+        ])
+    pdf.build(content, onFirstPage=footer, onLaterPages=footer)
+    buffer.seek(0)
+    return send_file(buffer, mimetype='application/pdf', as_attachment=True,
                      download_name='MAZA_reporte_ejecutivo.pdf')
 
 
