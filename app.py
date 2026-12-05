@@ -217,12 +217,12 @@ def chart_series(df, field: str, value_col='cantidad_vendida', agg='sum', limit=
             'values': [float(v) for v in group.values]}
 
 
-def safe_csv(df):
+def safe_csv(df, *, separator=','):
     # Avoid spreadsheet formula injection when opening CSV downloads in Excel.
     out = df.copy()
     for col in out.select_dtypes(include=['object', 'string']).columns:
         out[col] = out[col].map(lambda x: "'" + x if isinstance(x, str) and x.startswith(('=', '+', '-', '@')) else x)
-    b = io.BytesIO(out.to_csv(index=False).encode('utf-8-sig'))
+    b = io.BytesIO(out.to_csv(index=False, sep=separator).encode('utf-8-sig'))
     b.seek(0)
     return b
 
@@ -596,7 +596,7 @@ def descarga_stock():
     df = get_uploaded('stock')
     if df is None: abort(404, 'Debes subir primero un CSV de stock.')
     view = enrich_stock(df)
-    return send_file(safe_csv(view), mimetype='text/csv', as_attachment=True,
+    return send_file(safe_csv(view, separator=';'), mimetype='text/csv', as_attachment=True,
                      download_name='MAZA_analisis_stock_actual.csv')
 
 
